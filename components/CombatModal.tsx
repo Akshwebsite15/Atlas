@@ -1,42 +1,50 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, Pressable } from 'react-native';
 import { THEME } from '../lib/constants';
-import { Enemy, AvatarKey } from '../lib/types';
+import { Enemy, AvatarKey, SkillState } from '../lib/types';
 import { getAvatarBonus } from '../lib/gameLogic';
 
 interface CombatModalProps {
   visible: boolean;
   enemy: Enemy | null;
   avatar: AvatarKey;
+  skills: SkillState[];
   onWin: () => void;
   onLose: () => void;
   onClose: () => void;
 }
 
-export function CombatModal({ visible, enemy, avatar, onWin, onLose, onClose }: CombatModalProps) {
+export function CombatModal({ visible, enemy, avatar, skills, onWin, onLose, onClose }: CombatModalProps) {
   const [enemyHp, setEnemyHp] = useState(0);
   const [playerHp, setPlayerHp] = useState(100);
+  const [maxPlayerHp, setMaxPlayerHp] = useState(100);
   const [log, setLog] = useState<string[]>([]);
   const [turn, setTurn] = useState<'player' | 'enemy' | 'done'>('player');
   const [busy, setBusy] = useState(false);
 
-  // Reset when enemy changes
-  React.useEffect(() => {
+  const strikeLevel = skills.find((s) => s.id === 'strike')?.level ?? 1;
+  const shieldLevel = skills.find((s) => s.id === 'shield')?.level ?? 1;
+
+  const bonus = getAvatarBonus(avatar);
+  const strikeBonus = 1 + (strikeLevel - 1) * 0.15;
+  const shieldBonus = 1 - (shieldLevel - 1) * 0.08;
+  const maxHp = 100 + (shieldLevel - 1) * 10;
+
+  useEffect(() => {
     if (enemy && visible) {
       setEnemyHp(enemy.hp);
-      setPlayerHp(100);
+      setPlayerHp(maxHp);
+      setMaxPlayerHp(maxHp);
       setLog([`A ${enemy.name} appears!`]);
       setTurn('player');
       setBusy(false);
     }
   }, [enemy, visible]);
 
-  const bonus = getAvatarBonus(avatar);
-
   const playerAttack = useCallback(() => {
     if (!enemy || busy || turn !== 'player') return;
     setBusy(true);
-    const baseDmg = Math.round((15 + Math.random() * 10) * bonus.combatMult);
+    const baseDmg = Math.round((15 + Math.random() * 10) * bonus.combatMult * strikeBonus);
     const dmg = Math.max(1, baseDmg - Math.round(enemy.defense * 0.3));
     const newHp = Math.max(0, enemyHp - dmg);
     setEnemyHp(newHp);
@@ -51,7 +59,7 @@ export function CombatModal({ visible, enemy, avatar, onWin, onLose, onClose }: 
 
     setTurn('enemy');
     setTimeout(() => {
-      const eDmg = Math.max(1, Math.round(enemy.attack * (0.8 + Math.random() * 0.4) * bonus.defenseMult));
+      const eDmg = Math.max(1, Math.round(enemy.attack * (0.8 + Math.random() * 0.4) * bonus.defenseMult * shieldBonus));
       const pNewHp = Math.max(0, playerHp - eDmg);
       setPlayerHp(pNewHp);
       setLog((l) => [`${enemy.name} hits you for ${eDmg}!`, ...l].slice(0, 5));
@@ -64,18 +72,30 @@ export function CombatModal({ visible, enemy, avatar, onWin, onLose, onClose }: 
       setTurn('player');
       setBusy(false);
     }, 700);
-  }, [enemy, enemyHp, playerHp, turn, busy, bonus, onWin, onLose]);
+  }, [enemy, enemyHp, playerHp, turn, busy, bonus, strikeBonus, shieldBonus, onWin, onLose]);
 
   const playerDefend = useCallback(() => {
     if (!enemy || busy || turn !== 'player') return;
     setBusy(true);
-    setLog((l) => ['You brace for impact!', ...l].slice(0, 5));
+    setLog((l) => ['You brace and counter!', ...l].slice(0, 5));
     setTurn('enemy');
     setTimeout(() => {
-      const eDmg = Math.max(1, Math.round(enemy.attack * 0.4 * bonus.defenseMult));
+      // Reduced damage + counter-attack
+      const eDmg = Math.max(1, Math.round(enemy.attack * 0.3 * bonus.defenseMult * shieldBonus));
       const pNewHp = Math.max(0, playerHp - eDmg);
       setPlayerHp(pNewHp);
-      setLog((l) => [`${enemy.name} hits you for ${eDmg} (reduced)!`, ...l].slice(0, 5));
+      // Counter: 60% of a normal hit
+      const counterDmg = Math.max(1, Math.round((12 + Math.random() * 6) * bonus.combatMult * strikeBonus * 0.6) - Math.round(enemy.defense * 0.2));
+      const eNewHp = Math.max(0, enemyHp - counterDmg);
+      setEnemyHp(eNewHp);
+      setLog((l) => [`${enemy.name} hits you for ${eDmg} (blocked)! You counter for ${counterDmg}!`, ...l].slice(0, 5));
+
+      if (eNewHp <= 0) {
+        setTurn('done');
+        setBusy(false);
+        setTimeout(() => onWin(), 800);
+        return;
+      }
       if (pNewHp <= 0) {
         setTurn('done');
         setBusy(false);
@@ -85,7 +105,7 @@ export function CombatModal({ visible, enemy, avatar, onWin, onLose, onClose }: 
       setTurn('player');
       setBusy(false);
     }, 700);
-  }, [enemy, playerHp, turn, busy, bonus, onWin, onLose]);
+  }, [enemy, enemyHp, playerHp, turn, busy, bonus, strikeBonus, shieldBonus, onWin, onLose]);
 
   if (!enemy) return null;
 
@@ -107,8 +127,8 @@ export function CombatModal({ visible, enemy, avatar, onWin, onLose, onClose }: 
 
           {/* Player */}
           <View style={{ marginTop: 16 }}>
-            <Text style={combatStyles.youLabel}>YOU</Text>
-            <HpBar hp={playerHp} max={100} color={THEME.success} />
+            <Text style={combatStyles.youLabel}>YOU · STRIKE Lv{strikeLevel} · SHIELD Lv{shieldLevel}</Text>
+            <HpBar hp={playerHp} max={maxPlayerHp} color={THEME.success} />
           </View>
 
           {/* Log */}
@@ -184,14 +204,14 @@ const combatStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-  backgroundColor: THEME.bgCard,
+    backgroundColor: THEME.bgCard,
     borderRadius: 16,
     padding: 16,
   },
   enemyIcon: { fontSize: 48 },
   enemyName: { fontSize: 18, fontWeight: '700', color: THEME.text },
   enemyTier: { fontSize: 11, color: THEME.textMuted, fontWeight: '600', letterSpacing: 1, marginBottom: 8 },
-  youLabel: { fontSize: 11, color: THEME.textMuted, fontWeight: '700', letterSpacing: 2, marginBottom: 6 },
+  youLabel: { fontSize: 11, color: THEME.textMuted, fontWeight: '700', letterSpacing: 1, marginBottom: 6 },
   hpTrack: {
     height: 24,
     backgroundColor: THEME.bg,

@@ -41,7 +41,7 @@ export const PUZZLE_POOL: { question: string; options: string[]; answerIndex: nu
   { question: 'A sequence reads 2, 6, 12, 20, 30... What comes next?', options: ['36', '40', '42', '44'], answerIndex: 2 },
   { question: 'Which symbol completes the pattern: ◆ ◇ ◆ ◇ ?', options: ['◆', '◇', '○', '●'], answerIndex: 0 },
   { question: 'If a portal opens every 7 hours, how many open in 2 days?', options: ['5', '6', '7', '8'], answerIndex: 2 },
-  { question: 'A code shifts each letter forward by 3. What does "ATLAS" become?', options: ['D', 'W', 'O', 'D', 'V'], answerIndex: 0 },
+  { question: 'A code shifts each letter forward by 3. What does "ATLAS" become?', options: ['DOWDV', 'DWODV', 'CWNBV', 'EXQFX'], answerIndex: 0 },
   { question: 'Which shape does not belong: ▲ ● ■ ▲ ?', options: ['▲', '●', '■', 'They are all the same'], answerIndex: 1 },
   { question: 'A temple has 3 doors. Door 1 lies. Door 2 tells truth. Door 3 lies. Which is safe?', options: ['Door 1', 'Door 2', 'Door 3', 'None'], answerIndex: 1 },
   { question: 'Complete: 1, 1, 2, 3, 5, 8, ?', options: ['11', '13', '15', '16'], answerIndex: 1 },

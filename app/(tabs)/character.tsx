@@ -1,19 +1,59 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, FlatList } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, FlatList, Modal, Pressable } from 'react-native';
 import { useGame } from '@/context/GameContext';
 import { THEME, RARITY_COLORS, AVATARS, FACTIONS } from '@/lib/constants';
 import { Rarity } from '@/lib/types';
+import { getSellValue } from '@/lib/gameLogic';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function CharacterScreen() {
-  const { player, upgradeSkill } = useGame();
+  const { player, upgradeSkill, sellItem, equipTitle, refillEnergyWithGems, exchangeGemForCoins } = useGame();
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<'skills' | 'inventory' | 'titles'>('skills');
+  const [tab, setTab] = useState<'skills' | 'inventory' | 'titles' | 'shop'>('skills');
+  const [sellModal, setSellModal] = useState<{ itemId: string; name: string; rarity: Rarity; count: number } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   if (!player) return null;
 
   const avatarInfo = AVATARS.find((a) => a.key === player.avatar);
   const factionInfo = FACTIONS.find((f) => f.key === player.faction);
+
+  const handleSell = () => {
+    if (!sellModal) return;
+    const result = sellItem(sellModal.itemId);
+    if (result.success) {
+      setToast(`Sold ${sellModal.name} for ${result.coins} coins!`);
+      setTimeout(() => setToast(null), 2500);
+    }
+    setSellModal(null);
+  };
+
+  const handleRefillEnergy = () => {
+    if (player.gems < 5) {
+      setToast('Not enough gems! Need 5 💎');
+      setTimeout(() => setToast(null), 2500);
+      return;
+    }
+    if (player.energy >= player.maxEnergy) {
+      setToast('Energy is already full!');
+      setTimeout(() => setToast(null), 2500);
+      return;
+    }
+    refillEnergyWithGems();
+    setToast('Energy refilled to full!');
+    setTimeout(() => setToast(null), 2500);
+  };
+
+  const handleGemToCoins = () => {
+    if (player.gems < 1) {
+      setToast('No gems to exchange!');
+      setTimeout(() => setToast(null), 2500);
+      return;
+    }
+    exchangeGemForCoins();
+    setToast('Exchanged 1 💎 for 50 🪙');
+    setTimeout(() => setToast(null), 2500);
+  };
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -55,20 +95,24 @@ export default function CharacterScreen() {
         {/* Tab switcher */}
         <View style={styles.tabBar}>
           <TabBtn label="Skills" active={tab === 'skills'} onPress={() => setTab('skills')} />
-          <TabBtn label="Inventory" active={tab === 'inventory'} onPress={() => setTab('inventory')} />
+          <TabBtn label="Bag" active={tab === 'inventory'} onPress={() => setTab('inventory')} />
           <TabBtn label="Titles" active={tab === 'titles'} onPress={() => setTab('titles')} />
+          <TabBtn label="Shop" active={tab === 'shop'} onPress={() => setTab('shop')} />
         </View>
 
         {/* Skills */}
         {tab === 'skills' && (
           <View style={styles.contentArea}>
+            <Text style={styles.tabHint}>Upgrading skills increases combat power.</Text>
             {player.skills.map((skill) => {
               const cost = skill.level * 50;
               const maxed = skill.level >= skill.maxLevel;
+              const effect = skill.id === 'strike' ? `+${(skill.level - 1) * 15}% attack damage` : skill.id === 'shield' ? `+${(skill.level - 1) * 10} HP, -${(skill.level - 1) * 8}% damage taken` : `Puzzle hint power`;
               return (
                 <View key={skill.id} style={styles.skillCard}>
                   <View style={styles.skillInfo}>
                     <Text style={styles.skillName}>{skill.name}</Text>
+                    <Text style={styles.skillEffect}>{effect}</Text>
                     <Text style={styles.skillLevel}>Level {skill.level} / {skill.maxLevel}</Text>
                     <View style={styles.skillBar}>
                       {Array.from({ length: skill.maxLevel }).map((_, i) => (
@@ -108,14 +152,18 @@ export default function CharacterScreen() {
                 columnWrapperStyle={{ gap: 12 }}
                 contentContainerStyle={{ gap: 12 }}
                 renderItem={({ item }) => (
-                  <View style={[styles.invCard, { borderColor: RARITY_COLORS[item.rarity] }]}>
+                  <TouchableOpacity
+                    style={[styles.invCard, { borderColor: RARITY_COLORS[item.rarity] }]}
+                    onPress={() => setSellModal({ itemId: item.id, name: item.name, rarity: item.rarity, count: item.count })}
+                  >
                     <Text style={styles.invIcon}>{item.icon}</Text>
                     <Text style={styles.invName} numberOfLines={1}>{item.name}</Text>
                     <Text style={[styles.invRarity, { color: RARITY_COLORS[item.rarity] }]}>{item.rarity.toUpperCase()}</Text>
                     <View style={styles.invCount}>
                       <Text style={styles.invCountText}>x{item.count}</Text>
                     </View>
-                  </View>
+                    <Text style={styles.sellHint}>Tap to sell</Text>
+                  </TouchableOpacity>
                 )}
               />
             )}
@@ -126,15 +174,77 @@ export default function CharacterScreen() {
         {tab === 'titles' && (
           <View style={styles.contentArea}>
             {player.titles.map((title) => (
-              <View key={title} style={[styles.titleCard, player.activeTitle === title && styles.titleActive]}>
+              <TouchableOpacity
+                key={title}
+                style={[styles.titleCard, player.activeTitle === title && styles.titleActive]}
+                onPress={() => equipTitle(title)}
+              >
                 <Text style={[styles.titleName, player.activeTitle === title && styles.titleNameActive]}>{title}</Text>
                 {player.activeTitle === title && <Text style={styles.titleBadge}>EQUIPPED</Text>}
-              </View>
+              </TouchableOpacity>
             ))}
-            <Text style={styles.titleHint}>Unlock new titles by leveling up and completing milestones.</Text>
+            <Text style={styles.titleHint}>Unlock new titles by leveling up. Tap to equip.</Text>
+          </View>
+        )}
+
+        {/* Shop */}
+        {tab === 'shop' && (
+          <View style={styles.contentArea}>
+            <Text style={styles.tabHint}>Spend gems on useful perks.</Text>
+            <TouchableOpacity style={styles.shopCard} onPress={handleRefillEnergy} disabled={player.gems < 5 || player.energy >= player.maxEnergy}>
+              <View style={styles.shopLeft}>
+                <Text style={styles.shopIcon}>⚡</Text>
+                <View>
+                  <Text style={styles.shopTitle}>Refill Energy</Text>
+                  <Text style={styles.shopDesc}>Instantly restore energy to full</Text>
+                </View>
+              </View>
+              <Text style={[styles.shopPrice, (player.gems < 5 || player.energy >= player.maxEnergy) && styles.shopPriceDisabled]}>5 💎</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.shopCard} onPress={handleGemToCoins} disabled={player.gems < 1}>
+              <View style={styles.shopLeft}>
+                <Text style={styles.shopIcon}>🪙</Text>
+                <View>
+                  <Text style={styles.shopTitle}>Gem Exchange</Text>
+                  <Text style={styles.shopDesc}>Trade 1 gem for 50 coins</Text>
+                </View>
+              </View>
+              <Text style={[styles.shopPrice, player.gems < 1 && styles.shopPriceDisabled]}>1 💎</Text>
+            </TouchableOpacity>
           </View>
         )}
       </ScrollView>
+
+      {/* Sell confirmation modal */}
+      <Modal visible={!!sellModal} transparent animationType="fade" onRequestClose={() => setSellModal(null)}>
+        <Pressable style={styles.modalOverlay} onPress={() => setSellModal(null)}>
+          <View style={styles.sellModalCard} onStartShouldSetResponder={() => true}>
+            {sellModal && (
+              <>
+                <Text style={styles.sellTitle}>Sell {sellModal.name}?</Text>
+                <Text style={styles.sellDesc}>You will receive {getSellValue(sellModal.rarity)} coins.{sellModal.count > 1 ? ` You have ${sellModal.count} of these — only 1 will be sold.` : ''}</Text>
+                <View style={styles.sellBtnRow}>
+                  <TouchableOpacity style={styles.sellCancelBtn} onPress={() => setSellModal(null)}>
+                    <Text style={styles.sellCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.sellConfirmBtn} onPress={handleSell}>
+                    <Text style={styles.sellConfirmText}>Sell for {getSellValue(sellModal.rarity)} 🪙</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Toast */}
+      <Modal visible={!!toast} transparent animationType="fade" onRequestClose={() => setToast(null)}>
+        <Pressable style={styles.toastOverlay} onPress={() => setToast(null)}>
+          <View style={styles.toastCard}>
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -214,6 +324,7 @@ const styles = StyleSheet.create({
   tabBtnText: { fontSize: 13, fontWeight: '700', color: THEME.textDim },
   tabBtnTextActive: { color: '#fff' },
   contentArea: { paddingHorizontal: 20 },
+  tabHint: { fontSize: 12, color: THEME.textMuted, marginBottom: 12 },
   skillCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -227,7 +338,8 @@ const styles = StyleSheet.create({
   },
   skillInfo: { flex: 1 },
   skillName: { fontSize: 15, fontWeight: '700', color: THEME.text },
-  skillLevel: { fontSize: 12, color: THEME.textDim, marginTop: 2, marginBottom: 8 },
+  skillEffect: { fontSize: 11, color: THEME.accent, fontWeight: '600', marginTop: 2 },
+  skillLevel: { fontSize: 12, color: THEME.textDim, marginTop: 4, marginBottom: 8 },
   skillBar: { flexDirection: 'row', gap: 4 },
   skillDot: { width: 16, height: 6, borderRadius: 3, backgroundColor: THEME.border },
   skillBtn: {
@@ -245,7 +357,7 @@ const styles = StyleSheet.create({
     padding: 14,
     alignItems: 'center',
     borderWidth: 1.5,
-    minHeight: 110,
+    minHeight: 130,
     justifyContent: 'center',
   },
   invIcon: { fontSize: 32, marginBottom: 6 },
@@ -260,6 +372,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   invCountText: { fontSize: 11, fontWeight: '700', color: THEME.textDim },
+  sellHint: { fontSize: 9, color: THEME.textMuted, marginTop: 6, fontWeight: '600' },
   titleCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -279,4 +392,41 @@ const styles = StyleSheet.create({
   emptyCard: { backgroundColor: THEME.bgCard, borderRadius: 16, padding: 32, alignItems: 'center' },
   emptyIcon: { fontSize: 48, marginBottom: 12 },
   emptyText: { fontSize: 14, color: THEME.textDim, textAlign: 'center', lineHeight: 20 },
+  shopCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: THEME.bgElevated,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  shopLeft: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  shopIcon: { fontSize: 32 },
+  shopTitle: { fontSize: 15, fontWeight: '700', color: THEME.text },
+  shopDesc: { fontSize: 12, color: THEME.textDim, marginTop: 2 },
+  shopPrice: { fontSize: 16, fontWeight: '800', color: THEME.primary },
+  shopPriceDisabled: { color: THEME.textMuted },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  sellModalCard: {
+    backgroundColor: THEME.bgElevated,
+    borderRadius: 20,
+    padding: 24,
+    width: '100%',
+    maxWidth: 320,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  sellTitle: { fontSize: 18, fontWeight: '700', color: THEME.text, marginBottom: 8 },
+  sellDesc: { fontSize: 14, color: THEME.textDim, lineHeight: 20, marginBottom: 20 },
+  sellBtnRow: { flexDirection: 'row', gap: 12 },
+  sellCancelBtn: { flex: 1, borderRadius: 12, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: THEME.border },
+  sellCancelText: { color: THEME.textDim, fontWeight: '700', fontSize: 14 },
+  sellConfirmBtn: { flex: 1, borderRadius: 12, paddingVertical: 14, alignItems: 'center', backgroundColor: THEME.gold },
+  sellConfirmText: { color: '#000', fontWeight: '700', fontSize: 14 },
+  toastOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 40 },
+  toastCard: { backgroundColor: THEME.bgElevated, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: THEME.border },
+  toastText: { color: THEME.text, fontSize: 14, fontWeight: '600', textAlign: 'center' },
 });

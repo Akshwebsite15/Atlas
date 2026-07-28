@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { PlayerState, Quest, WorldLocation, LeaderboardEntry } from '../lib/types';
-import { createNewPlayer, regenerateEnergy, applyXp, rollRewardItem, addItemToInventory, getAvatarBonus, canClaimDaily, getDailyReward } from '../lib/gameLogic';
-import { loadPlayer, savePlayer, loadDiscoveredLocations, saveDiscoveredLocations } from '../lib/storage';
+import { PlayerState, Quest, WorldLocation, LeaderboardEntry, InventoryItem } from '../lib/types';
+import { createNewPlayer, regenerateEnergy, applyXp, rollRewardItem, addItemToInventory, getAvatarBonus, canClaimDaily, getDailyReward, sellItem as sellItemLogic } from '../lib/gameLogic';
+import { loadPlayer, savePlayer, loadDiscoveredLocations, saveDiscoveredLocations, loadCompletedQuests, saveCompletedQuests } from '../lib/storage';
 import { WORLD_LOCATIONS } from '../lib/world';
 import { generateDailyQuests, getDayKey } from '../lib/questGenerator';
 import { supabase } from '../lib/supabase';
@@ -14,14 +14,19 @@ interface GameContextValue {
   leaderboardRank: number | null;
   loading: boolean;
   error: string | null;
-  createPlayer: (name: string, avatar: PlayerState['avatar'], faction: PlayerState['faction']) => void;
-  completeQuest: (questId: string) => { success: boolean; message: string; rewards?: any };
+  createPlayer: (name: string, avatar: PlayerState['avatar'], faction: PlayerState['faction']) => Promise<{ success: boolean; error?: string }>;
+  completeQuest: (questId: string) => { success: boolean; message: string; rewards?: any; newTitles?: string[] };
   discoverLocation: (locationId: string) => void;
   claimDaily: () => { success: boolean; message: string; rewards?: any };
   refreshLeaderboard: () => Promise<void>;
   syncToLeaderboard: () => Promise<void>;
   spendCoins: (amount: number) => boolean;
+  spendGems: (amount: number) => boolean;
+  refillEnergyWithGems: () => boolean;
+  exchangeGemForCoins: () => boolean;
   upgradeSkill: (skillId: string) => boolean;
+  sellItem: (itemId: string) => { success: boolean; coins: number };
+  equipTitle: (title: string) => void;
 }
 
 const GameContext = createContext<GameContextValue | null>(null);
@@ -41,12 +46,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completedQuestsRef = useRef<string[]>([]);
 
   // Initialize
   useEffect(() => {
     (async () => {
       const saved = await loadPlayer();
       const discovered = await loadDiscoveredLocations();
+      const completedQuestIds = await loadCompletedQuests();
+      completedQuestsRef.current = completedQuestIds;
 
       const locs: WorldLocation[] = WORLD_LOCATIONS.map((l) => ({
         ...l,
@@ -59,11 +67,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setPlayer(regen);
         const dayKey = getDayKey();
         const lastDayKey = saved.lastDailyAt ? getDayKey(new Date(saved.lastDailyAt)) : null;
-        if (dayKey !== lastDayKey) {
-          const newQuests = generateDailyQuests(saved.name, saved.level, dayKey);
-          setQuests(newQuests);
+        const todayQuests = generateDailyQuests(saved.name, saved.level, dayKey);
+        // Mark quests completed if they match persisted IDs (same day)
+        if (dayKey === lastDayKey) {
+          const completedSet = new Set(completedQuestIds);
+          const restored = todayQuests.map((q) =>
+            completedSet.has(q.id) ? { ...q, completed: true } : q
+          );
+          setQuests(restored);
         } else {
-          setQuests(generateDailyQuests(saved.name, saved.level, dayKey));
+          // New day: clear old completed quests from storage
+          completedQuestsRef.current = [];
+          saveCompletedQuests([]);
+          setQuests(todayQuests);
         }
       }
       setLoading(false);
@@ -82,13 +98,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       setPlayer((p) => (p ? regenerateEnergy(p) : p));
     }, 30000);
     return () => clearInterval(interval);
-  }, [player !== null]);
+  }, [player === null]);
 
-  const createPlayer = useCallback(async (name: string, avatar: PlayerState['avatar'], faction: PlayerState['faction']) => {
+  const createPlayer = useCallback(async (name: string, avatar: PlayerState['avatar'], faction: PlayerState['faction']): Promise<{ success: boolean; error?: string }> => {
     const np = createNewPlayer(name, avatar, faction);
-    // Register on leaderboard
     try {
-      const { data, error } = await supabase
+      const { data, error: insertError } = await supabase
         .from('atlas_players')
         .insert({
           player_name: name,
@@ -103,15 +118,22 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         })
         .select()
         .single();
-      if (!error && data) {
+      if (insertError) {
+        if (insertError.code === '23505') {
+          return { success: false, error: 'That name is already taken. Choose another.' };
+        }
+        return { success: false, error: 'Could not connect to the server. Try again.' };
+      }
+      if (data) {
         np.id = data.id;
       }
     } catch {
-      // Name might be taken; proceed with local player only
+      return { success: false, error: 'Network error. Check your connection.' };
     }
     setPlayer(np);
     const dayKey = getDayKey();
     setQuests(generateDailyQuests(name, 1, dayKey));
+    return { success: true };
   }, []);
 
   const syncToLeaderboard = useCallback(async () => {
@@ -136,7 +158,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     }
   }, [player]);
 
-  // Debounced sync
   const debouncedSync = useCallback(() => {
     if (syncTimer.current) clearTimeout(syncTimer.current);
     syncTimer.current = setTimeout(() => {
@@ -156,24 +177,34 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const coinsGained = Math.round(quest.coinReward * bonus.coinMult);
     const gemsGained = quest.gemReward;
 
-    let updated = { ...player, energy: player.energy - 10, questsCompleted: player.questsCompleted + 1 };
+    let updated: PlayerState = { ...player, energy: player.energy - 10, questsCompleted: player.questsCompleted + 1 };
     updated = { ...updated, coins: updated.coins + coinsGained, gems: updated.gems + gemsGained };
 
-    const { player: leveledPlayer, leveledUp } = applyXp(updated, xpGained);
+    const { player: leveledPlayer, leveledUp, newTitles } = applyXp(updated, xpGained);
     updated = leveledPlayer;
 
-    // Roll a reward item
     const item = rollRewardItem(quest.difficulty * 0.05);
     if (item) updated = addItemToInventory(updated, item);
 
     setPlayer(updated);
     setQuests((qs) => qs.map((q) => (q.id === questId ? { ...q, completed: true } : q)));
+
+    // Persist completed quest IDs
+    const newCompleted = [...completedQuestsRef.current, questId];
+    completedQuestsRef.current = newCompleted;
+    saveCompletedQuests(newCompleted);
+
     debouncedSync();
+
+    let message = 'Quest complete!';
+    if (leveledUp) message = `Level Up! You reached level ${updated.level}!`;
+    if (newTitles.length > 0) message += ` New title unlocked: ${newTitles.join(', ')}`;
 
     return {
       success: true,
-      message: leveledUp ? `Level Up! You reached level ${updated.level}!` : 'Quest complete!',
+      message,
       rewards: { xp: xpGained, coins: coinsGained, gems: gemsGained, item },
+      newTitles,
     };
   }, [player, quests, debouncedSync]);
 
@@ -184,15 +215,18 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
     const bonus = getAvatarBonus(player.avatar);
     const discoveryXp = 30 + (loc.rarity === 'legendary' ? 100 : loc.rarity === 'epic' ? 60 : loc.rarity === 'rare' ? 40 : 20);
-    const discoveryCoins = 15 + (loc.rarity === 'legendary' ? 50 : loc.rarity === 'epic' ? 30 : loc.rarity === 'rare' ? 20 : 10);
+    const discoveryCoins = Math.round((15 + (loc.rarity === 'legendary' ? 50 : loc.rarity === 'epic' ? 30 : loc.rarity === 'rare' ? 20 : 10)) * bonus.coinMult);
 
-    let updated = { ...player, discoveries: player.discoveries + 1, coins: player.coins + discoveryCoins };
+    let updated: PlayerState = { ...player, discoveries: player.discoveries + 1, coins: player.coins + discoveryCoins };
     const { player: leveledPlayer } = applyXp(updated, discoveryXp + bonus.discoveryBonus * 20);
     updated = leveledPlayer;
 
     setPlayer(updated);
     setLocations((ls) => ls.map((l) => (l.id === locationId ? { ...l, discovered: true } : l)));
-    saveDiscoveredLocations([...locations.filter((l) => l.discovered).map((l) => l.id), locationId]);
+
+    // Save discovered locations using functional update to avoid stale state
+    const newDiscovered = [...locations.filter((l) => l.discovered).map((l) => l.id), locationId];
+    saveDiscoveredLocations(newDiscovered);
     debouncedSync();
   }, [player, locations, debouncedSync]);
 
@@ -200,9 +234,14 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     if (!player) return { success: false, message: 'No player' };
     if (!canClaimDaily(player)) return { success: false, message: 'Already claimed today. Come back tomorrow!' };
 
-    const newStreak = player.lastDailyAt && getDayKey(new Date(player.lastDailyAt)) === getDayKey(new Date(Date.now() - 86400000))
-      ? player.dailyStreak + 1
-      : 1;
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const todayKey = getDayKey(today);
+    const yesterdayKey = getDayKey(yesterday);
+    const lastKey = player.lastDailyAt ? getDayKey(new Date(player.lastDailyAt)) : null;
+
+    const newStreak = lastKey === yesterdayKey ? player.dailyStreak + 1 : 1;
     const reward = getDailyReward(newStreak);
 
     let updated: PlayerState = { ...player, coins: player.coins + reward.coins, gems: player.gems + reward.gems, dailyStreak: newStreak, lastDailyAt: Date.now() };
@@ -223,19 +262,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
   const refreshLeaderboard = useCallback(async () => {
     try {
-      const { data, error } = await supabase
+      const { data, error: fetchError } = await supabase
         .from('atlas_players')
         .select('*')
         .order('xp', { ascending: false })
         .limit(50);
-      if (error) throw error;
+      if (fetchError) throw fetchError;
       setLeaderboard((data as LeaderboardEntry[]) || []);
 
       if (player?.id) {
         const rank = ((data as LeaderboardEntry[]) || []).findIndex((e) => e.id === player.id);
         setLeaderboardRank(rank >= 0 ? rank + 1 : null);
       }
-    } catch (e: any) {
+    } catch {
       setError('Could not load leaderboard');
     }
   }, [player?.id]);
@@ -243,6 +282,24 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const spendCoins = useCallback((amount: number): boolean => {
     if (!player || player.coins < amount) return false;
     setPlayer({ ...player, coins: player.coins - amount });
+    return true;
+  }, [player]);
+
+  const spendGems = useCallback((amount: number): boolean => {
+    if (!player || player.gems < amount) return false;
+    setPlayer({ ...player, gems: player.gems - amount });
+    return true;
+  }, [player]);
+
+  const exchangeGemForCoins = useCallback((): boolean => {
+    if (!player || player.gems < 1) return false;
+    setPlayer({ ...player, gems: player.gems - 1, coins: player.coins + 50 });
+    return true;
+  }, [player]);
+
+  const refillEnergyWithGems = useCallback((): boolean => {
+    if (!player || player.gems < 5 || player.energy >= player.maxEnergy) return false;
+    setPlayer({ ...player, gems: player.gems - 5, energy: player.maxEnergy, lastEnergyAt: Date.now() });
     return true;
   }, [player]);
 
@@ -258,6 +315,20 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       skills: player.skills.map((s) => (s.id === skillId ? { ...s, level: s.level + 1 } : s)),
     });
     return true;
+  }, [player]);
+
+  const sellItem = useCallback((itemId: string): { success: boolean; coins: number } => {
+    if (!player) return { success: false, coins: 0 };
+    const { player: updated, coins } = sellItemLogic(player, itemId);
+    if (coins === 0) return { success: false, coins: 0 };
+    setPlayer(updated);
+    debouncedSync();
+    return { success: true, coins };
+  }, [player, debouncedSync]);
+
+  const equipTitle = useCallback((title: string) => {
+    if (!player || !player.titles.includes(title)) return;
+    setPlayer({ ...player, activeTitle: title });
   }, [player]);
 
   return (
@@ -277,7 +348,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         refreshLeaderboard,
         syncToLeaderboard,
         spendCoins,
+        spendGems,
+        refillEnergyWithGems,
+        exchangeGemForCoins,
         upgradeSkill,
+        sellItem,
+        equipTitle,
       }}
     >
       {children}

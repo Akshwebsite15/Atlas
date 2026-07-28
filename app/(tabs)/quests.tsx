@@ -184,6 +184,7 @@ export default function QuestsScreen() {
         visible={combatVisible}
         enemy={activeEnemy}
         avatar={player.avatar}
+        skills={player.skills}
         onWin={handleCombatWin}
         onLose={handleCombatLose}
         onClose={() => setCombatVisible(false)}

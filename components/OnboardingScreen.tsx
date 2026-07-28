@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView, Pressable } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView, Pressable, ActivityIndicator } from 'react-native';
 import { THEME, AVATARS, FACTIONS } from '../lib/constants';
 import { AvatarKey, FactionKey } from '../lib/types';
 import { useGame } from '../context/GameContext';
@@ -10,10 +10,18 @@ export function OnboardingScreen() {
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<AvatarKey | null>(null);
   const [faction, setFaction] = useState<FactionKey | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleStart = () => {
+  const handleStart = async () => {
     if (name.trim() && avatar && faction) {
-      createPlayer(name.trim(), avatar, faction);
+      setCreating(true);
+      setError(null);
+      const result = await createPlayer(name.trim(), avatar, faction);
+      if (!result.success) {
+        setError(result.error || 'Something went wrong.');
+        setCreating(false);
+      }
     }
   };
 
@@ -45,7 +53,7 @@ export function OnboardingScreen() {
             placeholder="Enter hero name..."
             placeholderTextColor={THEME.textMuted}
             value={name}
-            onChangeText={setName}
+            onChangeText={(v) => { setName(v); setError(null); }}
             maxLength={20}
             autoCapitalize="none"
           />
@@ -119,16 +127,21 @@ export function OnboardingScreen() {
               {faction === f.key && <Text style={obStyles.checkMark}>✓</Text>}
             </Pressable>
           ))}
+          {error && <Text style={obStyles.errorText}>{error}</Text>}
           <View style={obStyles.btnRow}>
-            <TouchableOpacity style={obStyles.btnBack} onPress={() => setStep(2)}>
+            <TouchableOpacity style={obStyles.btnBack} onPress={() => setStep(2)} disabled={creating}>
               <Text style={obStyles.btnBackText}>Back</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[obStyles.btn, !faction && obStyles.btnDisabled]}
-              disabled={!faction}
+              style={[obStyles.btn, (!faction || creating) && obStyles.btnDisabled]}
+              disabled={!faction || creating}
               onPress={handleStart}
             >
-              <Text style={obStyles.btnText}>Enter Atlas</Text>
+              {creating ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={obStyles.btnText}>Enter Atlas</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -197,4 +210,5 @@ const obStyles = StyleSheet.create({
   },
   btnBackText: { color: THEME.textDim, fontWeight: '600', fontSize: 16 },
   btnRow: { flexDirection: 'row', gap: 12, marginTop: 8 },
+  errorText: { color: THEME.error, fontSize: 14, fontWeight: '600', marginBottom: 12, textAlign: 'center' },
 });
